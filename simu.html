@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Hand-Controlled Particle System</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        
+        /* Mirror the video so it feels natural */
+        #video-container { 
+            position: absolute; bottom: 20px; right: 20px; z-index: 2; 
+            border: 2px solid #333; border-radius: 8px; overflow: hidden; 
+            width: 240px; height: 180px; transform: scaleX(-1); opacity: 0.7;
+        }
+        #input_video { width: 100%; height: 100%; object-fit: cover; }
+        
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 3; color: white; pointer-events: none; }
+        h1 { margin: 0; font-size: 1.5rem; text-shadow: 0 0 10px #00ffff; }
+        p { margin: 5px 0; font-size: 0.9rem; opacity: 0.8; }
+        
+        .controls { pointer-events: auto; margin-top: 15px; }
+        button { 
+            background: rgba(0, 255, 255, 0.2); border: 1px solid cyan; 
+            color: white; padding: 8px 12px; cursor: pointer; 
+            margin-right: 5px; border-radius: 4px; transition: 0.3s; 
+        }
+        button:hover { background: rgba(0, 255, 255, 0.5); }
+        
+        #loading { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            color: cyan; font-size: 2rem; z-index: 10; font-weight: bold;
+        }
+    </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+<body>
+
+    <div id="loading">Loading AI... Please Wait.</div>
+
+    <div id="ui">
+        <h1>Hand Particle Controller</h1>
+        <p>🖐 <b>Move Hand:</b> Rotate</p>
+        <p>🤏 <b>Pinch:</b> Zoom In/Out</p>
+        <div class="controls">
+            <button onclick="setShape('galaxy')">Galaxy</button>
+            <button onclick="setShape('sphere')">Sphere</button>
+            <button onclick="setShape('helix')">Helix</button>
+            <button onclick="setShape('cube')">Cube</button>
+        </div>
+    </div>
+
+    <div id="video-container">
+        <video id="input_video"></video>
+    </div>
+    <div id="canvas-container"></div>
+
+    <script>
+        // --- 1. Three.js Setup ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.03);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 4;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // --- 2. Particle System Setup ---
+        const particleCount = 12000;
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(particleCount * 3);
+        const colors = new Float32Array(particleCount * 3);
+        const targetPositions = new Float32Array(particleCount * 3); // Where particles want to go
+
+        // Initial Random Positions
+        for(let i=0; i<particleCount * 3; i++) {
+            positions[i] = (Math.random() - 0.5) * 10;
+            targetPositions[i] = positions[i];
+            colors[i] = 1; // Default white
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: 0.05,
+            vertexColors: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            opacity: 0.8,
+            transparent: true
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // --- 3. Interaction Variables ---
+        let targetRotationX = 0;
+        let targetRotationY = 0;
+        let targetScale = 1;
+        let isHandDetected = false;
+
+        // --- 4. Shape Generators ---
+        function setShape(type) {
+            const tempColor = new THREE.Color();
+            
+            for (let i = 0; i < particleCount; i++) {
+                let x, y, z;
+                let r, g, b;
+
+                if (type === 'galaxy') {
+                    const angle = i * 0.01;
+                    const radius = (i / particleCount) * 4;
+                    x = radius * Math.cos(angle * 5);
+                    y = (Math.random() - 0.5) * 0.5;
+                    z = radius * Math.sin(angle * 5);
+                    tempColor.setHSL(0.6 + Math.random()*0.2, 0.8, 0.5); // Purple/Blue
+                } 
+                else if (type === 'sphere') {
+                    const u = Math.random();
+                    const v = Math.random();
+                    const theta = 2 * Math.PI * u;
+                    const phi = Math.acos(2 * v - 1);
+                    const radius = 2;
+                    x = radius * Math.sin(phi) * Math.cos(theta);
+                    y = radius * Math.sin(phi) * Math.sin(theta);
+                    z = radius * Math.cos(phi);
+                    tempColor.setHSL(0.1 + Math.random()*0.1, 0.8, 0.5); // Orange/Gold
+                }
+                else if (type === 'helix') {
+                    const t = i * 0.01;
+                    x = Math.cos(t * 5) * 1.5;
+                    z = Math.sin(t * 5) * 1.5;
+                    y = (i / particleCount * 6) - 3;
+                    tempColor.setHSL(0.3, 0.8, 0.5); // Green
+                }
+                else if (type === 'cube') {
+                    x = (Math.random() - 0.5) * 3;
+                    y = (Math.random() - 0.5) * 3;
+                    z = (Math.random() - 0.5) * 3;
+                    tempColor.setHSL(0.0, 0.8, 0.5); // Red
+                }
+
+                // Set Target Positions (we interpolate to these later)
+                targetPositions[i * 3] = x;
+                targetPositions[i * 3 + 1] = y;
+                targetPositions[i * 3 + 2] = z;
+
+                // Set Colors Immediately
+                colors[i * 3] = tempColor.r;
+                colors[i * 3 + 1] = tempColor.g;
+                colors[i * 3 + 2] = tempColor.b;
+            }
+            geometry.attributes.color.needsUpdate = true;
+        }
+
+        // Initialize
+        setShape('galaxy');
+
+        // --- 5. MediaPipe Hands Setup ---
+        const videoElement = document.getElementById('input_video');
+        
+        function onResults(results) {
+            document.getElementById('loading').style.display = 'none';
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                isHandDetected = true;
+                const lm = results.multiHandLandmarks[0];
+
+                // Rotate based on wrist position (Landmark 0)
+                const wrist = lm[0];
+                targetRotationY = (wrist.x - 0.5) * 4;
+                targetRotationX = (wrist.y - 0.5) * 4;
+
+                // Pinch detection (Thumb tip 4, Index tip 8)
+                const thumb = lm[4];
+                const index = lm[8];
+                const dist = Math.sqrt(Math.pow(thumb.x - index.x, 2) + Math.pow(thumb.y - index.y, 2));
+                
+                // Map pinch distance to zoom (0.02 is close, 0.2 is far)
+                targetScale = 0.5 + (dist * 4); 
+
+            } else {
+                isHandDetected = false;
+            }
+        }
+
+        // Setup MediaPipe
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        hands.onResults(onResults);
+
+        // Start Camera
+        const cam = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 480,
+            height: 360
+        });
+        cam.start();
+
+        // --- 6. Animation Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Smoothly move particles to their target shape
+            const currentPositions = geometry.attributes.position.array;
+            for (let i = 0; i < particleCount * 3; i++) {
+                // Lerp: Move 5% closer to target every frame
+                currentPositions[i] += (targetPositions[i] - currentPositions[i]) * 0.05;
+            }
+            geometry.attributes.position.needsUpdate = true;
+
+            // Smooth rotation & scale
+            particles.rotation.x += (targetRotationX - particles.rotation.x) * 0.1;
+            particles.rotation.y += (targetRotationY - particles.rotation.y) * 0.1;
+            
+            const currentScale = particles.scale.x;
+            particles.scale.set(
+                currentScale + (targetScale - currentScale) * 0.1,
+                currentScale + (targetScale - currentScale) * 0.1,
+                currentScale + (targetScale - currentScale) * 0.1
+            );
+
+            // Idle Spin if no hand
+            if (!isHandDetected) {
+                particles.rotation.y += 0.002;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Handle Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>

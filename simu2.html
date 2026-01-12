@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Advanced Hand-Controlled Particles</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        
+        /* Video Feed */
+        #video-container { 
+            position: absolute; bottom: 20px; right: 20px; z-index: 2; 
+            border: 2px solid #333; border-radius: 12px; overflow: hidden; 
+            width: 240px; height: 180px; transform: scaleX(-1); opacity: 0.8;
+            box-shadow: 0 0 20px rgba(0,255,255,0.2);
+        }
+        #input_video { width: 100%; height: 100%; object-fit: cover; }
+        
+        /* UI Overlay */
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 3; color: white; pointer-events: none; }
+        h1 { margin: 0; font-size: 1.8rem; text-transform: uppercase; letter-spacing: 2px; text-shadow: 0 0 10px #00ffff; }
+        p { margin: 5px 0; font-size: 0.9rem; color: #aaa; }
+        
+        /* Button Grid */
+        .controls { 
+            pointer-events: auto; margin-top: 20px; 
+            display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; width: 300px;
+        }
+        button { 
+            background: rgba(0, 0, 0, 0.5); border: 1px solid #444; 
+            color: #00ffff; padding: 10px; cursor: pointer; 
+            border-radius: 6px; font-size: 0.8rem; transition: all 0.2s;
+            text-transform: uppercase; font-weight: bold;
+        }
+        button:hover { background: #00ffff; color: #000; box-shadow: 0 0 15px #00ffff; }
+        
+        #loading { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            color: cyan; font-size: 1.5rem; z-index: 10; font-weight: bold; font-family: monospace;
+        }
+    </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+<body>
+
+    <div id="loading">INITIALIZING SYSTEMS...</div>
+
+    <div id="ui">
+        <h1>Particle Morph</h1>
+        <p>🖐 <b>Move:</b> Rotate | 🤏 <b>Pinch:</b> Scale | ✊ <b>Fist:</b> Scatter</p>
+        <div class="controls">
+            <button onclick="setShape('galaxy')">Galaxy</button>
+            <button onclick="setShape('star')">Star</button>
+            <button onclick="setShape('butterfly')">Butterfly</button>
+            <button onclick="setShape('rocket')">Rocket</button>
+            <button onclick="setShape('airplane')">Airplane</button>
+            <button onclick="setShape('house')">House</button>
+            <button onclick="setShape('controller')">Game Pad</button>
+            <button onclick="setShape('sphere')">Sphere</button>
+            <button onclick="setShape('cube')">Cube</button>
+        </div>
+    </div>
+
+    <div id="video-container">
+        <video id="input_video"></video>
+    </div>
+    <div id="canvas-container"></div>
+
+    <script>
+        // --- 1. Three.js Setup ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.02); // Depth fog
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 6;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // --- 2. Particle System ---
+        const particleCount = 15000;
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(particleCount * 3);
+        const colors = new Float32Array(particleCount * 3);
+        const targetPositions = new Float32Array(particleCount * 3);
+        
+        // Fill initial arrays
+        for(let i=0; i<particleCount * 3; i++) {
+            positions[i] = (Math.random() - 0.5) * 10;
+            targetPositions[i] = positions[i];
+            colors[i] = 1;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: 0.06,
+            vertexColors: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            transparent: true,
+            opacity: 0.9
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // --- 3. Interaction State ---
+        let targetRotationX = 0;
+        let targetRotationY = 0;
+        let targetScale = 1;
+        let scatterFactor = 0; // For "Fist" gesture
+        let isHandDetected = false;
+
+        // --- 4. Math Helper Functions ---
+        // Helper to get a random point inside a box
+        function getPointInBox(w, h, d, offsetX=0, offsetY=0, offsetZ=0) {
+            return {
+                x: (Math.random() - 0.5) * w + offsetX,
+                y: (Math.random() - 0.5) * h + offsetY,
+                z: (Math.random() - 0.5) * d + offsetZ
+            };
+        }
+        // Helper for Cylinder
+        function getPointInCylinder(radius, height, offsetY=0) {
+            const angle = Math.random() * Math.PI * 2;
+            const r = Math.sqrt(Math.random()) * radius;
+            return {
+                x: r * Math.cos(angle),
+                y: (Math.random() - 0.5) * height + offsetY,
+                z: r * Math.sin(angle)
+            };
+        }
+
+        // --- 5. SHAPE GENERATORS ---
+        function setShape(type) {
+            const tempColor = new THREE.Color();
+            
+            for (let i = 0; i < particleCount; i++) {
+                let p = {x:0, y:0, z:0};
+                let c = {h:0, s:1, l:0.5};
+
+                if (type === 'galaxy') {
+                    const angle = i * 0.02;
+                    const r = (i / particleCount) * 5;
+                    // Spiral arms
+                    p.x = r * Math.cos(angle * 3);
+                    p.y = (Math.random() - 0.5) * (0.5 - r * 0.05);
+                    p.z = r * Math.sin(angle * 3);
+                    c.h = 0.6 + Math.random() * 0.2; // Purple/Blue
+                } 
+                else if (type === 'star') {
+                    // Parametric 5-pointed star
+                    const t = (i / particleCount) * Math.PI * 2;
+                    // Mathematical star shape approximation
+                    const r = 2 + Math.cos(t * 5); 
+                    p.x = r * Math.cos(t);
+                    p.y = r * Math.sin(t);
+                    p.z = (Math.random() - 0.5) * 0.5; // Flat with slight depth
+                    c.h = 0.15; // Yellow/Gold
+                }
+                else if (type === 'butterfly') {
+                    // Butterfly Curve equation
+                    const t = (i / particleCount) * 12 * Math.PI;
+                    // r = e^sin(t) - 2cos(4t) + sin^5((2t-PI)/24)
+                    const term1 = Math.exp(Math.cos(t));
+                    const term2 = 2 * Math.cos(4 * t);
+                    const term3 = Math.pow(Math.sin(t / 12), 5);
+                    const r = term1 - term2 + term3;
+                    
+                    p.x = r * Math.sin(t) * 0.8;
+                    p.y = r * Math.cos(t) * 0.8;
+                    p.z = Math.abs(p.x) * Math.sin(t*2) * 0.5; // Wing flap depth
+                    
+                    c.h = (i / particleCount); // Rainbow wings
+                }
+                else if (type === 'house') {
+                    const section = Math.random();
+                    if (section < 0.6) {
+                        // Base Cube
+                        p = getPointInBox(3, 2.5, 3, 0, -1, 0);
+                        c.h = 0.05; // Brown/Orange
+                    } else {
+                        // Roof (Pyramid-ish)
+                        const h = 1.5;
+                        const y = Math.random() * h;
+                        const scale = 1 - (y/h); // Taper as we go up
+                        p.x = (Math.random() - 0.5) * 3.5 * scale;
+                        p.z = (Math.random() - 0.5) * 3.5 * scale;
+                        p.y = y + 0.25;
+                        c.h = 0.0; // Red roof
+                    }
+                }
+                else if (type === 'rocket') {
+                    const section = Math.random();
+                    if (section < 0.6) {
+                        // Body Cylinder
+                        p = getPointInCylinder(0.8, 4, 0);
+                        c.h = 0.6; // Blue body
+                    } else if (section < 0.8) {
+                        // Nose Cone
+                        const h = 1.5;
+                        const y = Math.random() * h;
+                        const r = 0.8 * (1 - y/h);
+                        const angle = Math.random() * 6.28;
+                        p.x = r * Math.cos(angle);
+                        p.z = r * Math.sin(angle);
+                        p.y = y + 2;
+                        c.h = 0.0; // Red nose
+                    } else {
+                        // Exhaust/Fire
+                        p = getPointInCylinder(0.4, 1.5, -2.5);
+                        p.x += (Math.random()-0.5); // Messy fire
+                        c.h = 0.1 + Math.random()*0.1; // Yellow/Orange
+                    }
+                }
+                else if (type === 'airplane') {
+                    const section = Math.random();
+                    if (section < 0.4) {
+                        // Fuselage
+                        p = getPointInBox(1, 1, 5); 
+                        c.h = 0.6;
+                    } else if (section < 0.8) {
+                        // Wings
+                        p = getPointInBox(6, 0.2, 1.5, 0, 0, 0.5);
+                        c.h = 0.6;
+                    } else {
+                        // Tail
+                        p = getPointInBox(2, 1.5, 0.2, 0, 0.5, -2);
+                        c.h = 0.0; 
+                    }
+                }
+                else if (type === 'controller') {
+                    const section = Math.random();
+                    if (section < 0.7) {
+                        // Main Body (Round Rectangle)
+                        p = getPointInBox(4, 2, 0.5);
+                        c.h = 0.7; // Dark Blue
+                    } else if (section < 0.85) {
+                        // Buttons (Right side)
+                        const angle = Math.random() * 6.28;
+                        const r = Math.random() * 0.5;
+                        p.x = 1.2 + r * Math.cos(angle);
+                        p.y = 0.2 + r * Math.sin(angle);
+                        p.z = 0.3;
+                        c.h = 0.3; // Green buttons
+                    } else {
+                        // D-Pad (Left side)
+                        p = getPointInBox(1, 1, 0.2, -1.2, 0.2, 0.3);
+                        c.h = 0.0; // Red D-pad
+                    }
+                }
+                else if (type === 'sphere') {
+                    p = getPointInCylinder(2.5, 0, 0); // Actually using cylinder logic but 0 height makes disc... wait, let's do real sphere
+                    const u = Math.random();
+                    const v = Math.random();
+                    const theta = 2 * Math.PI * u;
+                    const phi = Math.acos(2 * v - 1);
+                    const r = 2.5;
+                    p.x = r * Math.sin(phi) * Math.cos(theta);
+                    p.y = r * Math.sin(phi) * Math.sin(theta);
+                    p.z = r * Math.cos(phi);
+                    c.h = Math.random();
+                }
+                else if (type === 'cube') {
+                    p = getPointInBox(3.5, 3.5, 3.5);
+                    c.h = 0.3;
+                }
+
+                // Update Targets
+                targetPositions[i*3] = p.x;
+                targetPositions[i*3+1] = p.y;
+                targetPositions[i*3+2] = p.z;
+
+                // Update Colors
+                tempColor.setHSL(c.h, 0.8, 0.5);
+                colors[i*3] = tempColor.r;
+                colors[i*3+1] = tempColor.g;
+                colors[i*3+2] = tempColor.b;
+            }
+            geometry.attributes.color.needsUpdate = true;
+        }
+
+        // Initialize
+        setShape('galaxy');
+
+        // --- 6. Tracking & Animation ---
+        const videoElement = document.getElementById('input_video');
+        
+        function onResults(results) {
+            document.getElementById('loading').style.display = 'none';
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                isHandDetected = true;
+                const lm = results.multiHandLandmarks[0];
+
+                // Rotation (Wrist)
+                const wrist = lm[0];
+                targetRotationY = (wrist.x - 0.5) * 4;
+                targetRotationX = (wrist.y - 0.5) * 4;
+
+                // Pinch (Scale)
+                const thumb = lm[4];
+                const index = lm[8];
+                const dist = Math.sqrt(Math.pow(thumb.x - index.x, 2) + Math.pow(thumb.y - index.y, 2));
+                targetScale = 0.5 + (dist * 4); 
+
+                // Fist Detection (Scatter Effect)
+                // Check if finger tips are close to wrist
+                const middleTip = lm[12];
+                const fistDist = Math.sqrt(Math.pow(middleTip.x - wrist.x, 2) + Math.pow(middleTip.y - wrist.y, 2));
+                
+                if (fistDist < 0.15) {
+                    scatterFactor = 3; // Explode!
+                } else {
+                    scatterFactor = 0;
+                }
+
+            } else {
+                isHandDetected = false;
+                scatterFactor = 0;
+            }
+        }
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        hands.onResults(onResults);
+
+        const cam = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 480, height: 360
+        });
+        cam.start();
+
+        // Animation Loop
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const currentPos = geometry.attributes.position.array;
+            
+            // Lerp Speed
+            const speed = 0.08;
+
+            for (let i = 0; i < particleCount; i++) {
+                const ix = i * 3;
+                const iy = i * 3 + 1;
+                const iz = i * 3 + 2;
+
+                let tx = targetPositions[ix];
+                let ty = targetPositions[iy];
+                let tz = targetPositions[iz];
+
+                // Apply Scatter (Fist)
+                if (scatterFactor > 0) {
+                    tx += (Math.random() - 0.5) * scatterFactor * 5;
+                    ty += (Math.random() - 0.5) * scatterFactor * 5;
+                    tz += (Math.random() - 0.5) * scatterFactor * 5;
+                }
+
+                // Move particles
+                currentPos[ix] += (tx - currentPos[ix]) * speed;
+                currentPos[iy] += (ty - currentPos[iy]) * speed;
+                currentPos[iz] += (tz - currentPos[iz]) * speed;
+            }
+            geometry.attributes.position.needsUpdate = true;
+
+            // Global Transforms
+            particles.rotation.x += (targetRotationX - particles.rotation.x) * 0.1;
+            particles.rotation.y += (targetRotationY - particles.rotation.y) * 0.1;
+            
+            const s = particles.scale.x + (targetScale - particles.scale.x) * 0.1;
+            particles.scale.set(s, s, s);
+
+            if (!isHandDetected) particles.rotation.y += 0.002;
+
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>

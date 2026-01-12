@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>JARVIS Hologram Particles</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: radial-gradient(circle at center,#00141f 0%,#000000 60%,#000000 100%); font-family: 'Segoe UI',system-ui,sans-serif; }
+    canvas { display: block; }
+
+    /* Webcam feed (bottom-right holo window) */
+    #video-container {
+      position: absolute;
+      bottom: 20px;
+      right: 20px;
+      width: 220px;
+      height: 160px;
+      border: 2px solid #00ffff;
+      box-shadow: 0 0 15px #00ffff;
+      border-radius: 10px;
+      overflow: hidden;
+      z-index: 10;
+      opacity: 0.8;
+      background: #000814;
+    }
+    #input-video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+    }
+
+    /* HUD / Console */
+    #hud {
+      position: absolute;
+      top: 20px;
+      left: 20px;
+      color: #00ffff;
+      z-index: 10;
+      pointer-events: none;
+      text-shadow: 0 0 8px #00ffff;
+    }
+    #hud h1 {
+      margin: 0 0 4px 0;
+      font-size: 1.3rem;
+      text-transform: uppercase;
+      letter-spacing: 0.25em;
+    }
+    #hud .label {
+      font-size: 0.7rem;
+      opacity: 0.8;
+    }
+    #hud .value {
+      font-family: "Courier New", monospace;
+      font-size: 0.8rem;
+    }
+    #hud .instruction {
+      margin-top: 6px;
+      font-size: 0.75rem;
+      padding: 4px 6px;
+      border-radius: 4px;
+      background: rgba(0, 10, 20, 0.7);
+      border: 1px solid rgba(0, 255, 255, 0.3);
+      color: #e5ffff;
+    }
+    #hud .danger {
+      color: #ff4b81;
+    }
+
+    /* Holographic scanlines overlay */
+    #scanlines {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(0,255,255,0.08) 1px, transparent 1px),
+        radial-gradient(circle at 50% 0%, rgba(0,255,255,0.08), transparent 50%);
+      background-size: 100% 3px, 120% 120%;
+      mix-blend-mode: screen;
+      opacity: 0.35;
+      z-index: 5;
+    }
+
+    /* Virtual cursor following hand (JARVIS glyph) */
+    #holo-cursor {
+      position: fixed;
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      border: 2px solid #00ffff;
+      box-shadow: 0 0 25px #00ffff;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      z-index: 20;
+      display: none;
+    }
+    #holo-cursor::before,
+    #holo-cursor::after {
+      content: "";
+      position: absolute;
+      inset: 8px;
+      border-radius: 50%;
+      border: 1px dashed rgba(0, 255, 255, 0.8);
+    }
+    #holo-cursor.pinching {
+      border-color: #ff0055;
+      box-shadow: 0 0 40px #ff0055;
+    }
+    #holo-cursor.pinching::before,
+    #holo-cursor.pinching::after {
+      border-color: rgba(255, 0, 85, 0.9);
+    }
+  </style>
+</head>
+<body>
+  <!-- HUD -->
+  <div id="hud">
+    <h1>JARVIS MK.II</h1>
+    <div class="label">CORE STATUS: <span id="core-status" class="value">BOOTING...</span></div>
+    <div class="label">TRACKING: <span id="track-status" class="value">Initializing...</span></div>
+    <div class="label">CURRENT HOLOGRAM: <span id="shape-name" class="value">Sphere</span></div>
+    <div class="instruction">👆 Move Hand: Attract/deflect particles around the core.</div>
+    <div class="instruction">👌 Pinch (Index + Thumb): Cycle hologram modes.</div>
+    <div class="instruction danger">Note: Run via <b>localhost</b> in Chrome/Edge with camera access allowed.</div>
+  </div>
+
+  <!-- Webcam feed -->
+  <div id="video-container">
+    <video id="input-video" playsinline></video>
+  </div>
+
+  <!-- Scanline overlay -->
+  <div id="scanlines"></div>
+
+  <!-- Holo cursor -->
+  <div id="holo-cursor"></div>
+
+  <!-- Libraries -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+  <!-- Vertex shader -->
+  <script type="x-shader/x-vertex" id="vertexshader">
+    attribute float size;
+    attribute vec3 customColor;
+    varying vec3 vColor;
+    uniform float uTime;
+
+    void main() {
+      vColor = customColor;
+
+      // Slight holographic vertical jitter
+      vec3 displaced = position;
+      displaced.y += sin(uTime * 3.0 + position.x * 0.15 + position.z * 0.1) * 0.4;
+      displaced.x += sin(uTime * 2.0 + position.y * 0.1) * 0.25;
+
+      vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
+      float scale = 280.0 / -mvPosition.z;
+      gl_PointSize = size * scale;
+      gl_Position = projectionMatrix * mvPosition;
+    }
+  </script>
+
+  <!-- Fragment shader -->
+  <script type="x-shader/x-fragment" id="fragmentshader">
+    varying vec3 vColor;
+    uniform vec3 uGlowColor;
+    uniform float uTime;
+
+    void main() {
+      // Circular mask
+      vec2 coord = gl_PointCoord - vec2(0.5);
+      float dist = length(coord);
+      if (dist > 0.5) discard;
+
+      // Soft radial fade
+      float alpha = smoothstep(0.5, 0.0, dist);
+
+      // Horizontal scanline modulation
+      float scan = 0.65 + 0.35 * sin((gl_FragCoord.y * 0.15) + uTime * 10.0);
+
+      // Color mix (base rainbow * global glow)
+      vec3 col = vColor * uGlowColor * scan;
+      gl_FragColor = vec4(col, alpha);
+    }
+  </script>
+
+  <script>
+    // ---------------- CONFIG ----------------
+    const PARTICLE_COUNT = 26000;
+    const PARTICLE_SIZE = 0.9;
+    const WIDTH = window.innerWidth;
+    const HEIGHT = window.innerHeight;
+
+    // Hologram modes
+    const SHAPES = ['sphere', 'arc-core', 'triple-ring', 'data-vortex', 'fragmented-core'];
+    let currentShapeIndex = 0;
+
+    // ---------------- THREE SETUP ----------------
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x000000, 0.01);
+
+    const camera = new THREE.PerspectiveCamera(70, WIDTH / HEIGHT, 0.1, 1000);
+    camera.position.set(0, 0, 85);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(WIDTH, HEIGHT);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setClearColor(0x000000, 0);
+    document.body.appendChild(renderer.domElement);
+
+    // Subtle ambient light glow (for fog contrast on background helpers if needed)
+    const ambient = new THREE.AmbientLight(0x00ffff, 0.04);
+    scene.add(ambient);
+
+    // Holographic framing ring
+    const frameMaterial = new THREE.MeshBasicMaterial({
+      color: 0x0088ff,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.2
+    });
+    const centralRing = new THREE.Mesh(
+      new THREE.TorusGeometry(32, 0.5, 32, 120),
+      frameMaterial
+    );
+    centralRing.rotation.x = Math.PI / 2;
+    scene.add(centralRing);
+
+    const outerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(45, 0.4, 32, 120),
+      frameMaterial.clone()
+    );
+    outerRing.rotation.x = Math.PI / 2;
+    scene.add(outerRing);
+
+    // ---------------- PARTICLES ----------------
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+    const sizes = new Float32Array(PARTICLE_COUNT);
+    const targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+    const tmpColor = new THREE.Color();
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      positions[i3] = (Math.random() * 2 - 1) * 120;
+      positions[i3 + 1] = (Math.random() * 2 - 1) * 120;
+      positions[i3 + 2] = (Math.random() * 2 - 1) * 120;
+
+      const t = i / PARTICLE_COUNT;
+      tmpColor.setHSL(0.55 + 0.25 * t, 1.0, 0.5); // cyan/blue gradient
+      colors[i3] = tmpColor.r;
+      colors[i3 + 1] = tmpColor.g;
+      colors[i3 + 2] = tmpColor.b;
+
+      sizes[i] = PARTICLE_SIZE;
+    }
+
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('customColor', new THREE.BufferAttribute(colors, 3));
+    geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+    const uniforms = {
+      uGlowColor: { value: new THREE.Color(0x00ffff) },
+      uTime: { value: 0 }
+    };
+
+    const material = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: document.getElementById('vertexshader').textContent,
+      fragmentShader: document.getElementById('fragmentshader').textContent,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      transparent: true
+    });
+
+    const particleSystem = new THREE.Points(geometry, material);
+    scene.add(particleSystem);
+
+    // ---------------- SHAPES ----------------
+    function setShape(type) {
+      document.getElementById('shape-name').innerText =
+        type.replace('-', ' ').toUpperCase();
+
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const i3 = i * 3;
+        let x, y, z;
+
+        if (type === 'sphere') {
+          const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+          const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+          const r = 30;
+          x = r * Math.cos(theta) * Math.sin(phi);
+          y = r * Math.sin(theta) * Math.sin(phi);
+          z = r * Math.cos(phi);
+        } else if (type === 'arc-core') {
+          // Central sphere + 2 bright arcs (Iron Man core vibes)
+          if (i < PARTICLE_COUNT * 0.5) {
+            const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.5));
+            const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+            const r = 20;
+            x = r * Math.cos(theta) * Math.sin(phi);
+            y = r * Math.sin(theta) * Math.sin(phi);
+            z = r * Math.cos(phi);
+          } else {
+            const angle = (i / PARTICLE_COUNT) * Math.PI * 2;
+            const radius = 35 + 3 * Math.sin(4 * angle);
+            x = radius * Math.cos(angle);
+            y = 4 * Math.sin(angle * 2.0);
+            z = radius * Math.sin(angle);
+          }
+        } else if (type === 'triple-ring') {
+          const angle = (i / PARTICLE_COUNT) * Math.PI * 2 * 4.0;
+          const band = i % 3;
+          const baseR = 25 + band * 6;
+          x = baseR * Math.cos(angle);
+          y = (band - 1) * 4.0;
+          z = baseR * Math.sin(angle);
+        } else if (type === 'data-vortex') {
+          const t = i / PARTICLE_COUNT * 20.0 * Math.PI;
+          const r = 10 + 1.2 * t;
+          x = r * Math.cos(t);
+          y = (i / PARTICLE_COUNT - 0.5) * 60;
+          z = r * Math.sin(t);
+        } else if (type === 'fragmented-core') {
+          const cluster = i % 4;
+          const baseR = 18;
+          const phi = Math.random() * Math.PI;
+          const theta = Math.random() * Math.PI * 2;
+
+          x = baseR * Math.sin(phi) * Math.cos(theta);
+          y = baseR * Math.sin(phi) * Math.sin(theta);
+          z = baseR * Math.cos(phi);
+
+          x += (cluster - 1.5) * 10;
+          y += (cluster - 1.5) * 6;
+          z += (cluster - 1.5) * 4;
+        }
+
+        targetPositions[i3] = x;
+        targetPositions[i3 + 1] = y;
+        targetPositions[i3 + 2] = z;
+      }
+    }
+
+    setShape(SHAPES[currentShapeIndex]);
+
+    // ---------------- HAND / GESTURE STATE ----------------
+    let handPosition = new THREE.Vector3(0, 0, 0);
+    let isTracking = false;
+    let lastPinchTime = 0;
+    const holoCursor = document.getElementById('holo-cursor');
+
+    // ---------------- MEDIAPIPE HANDS ----------------
+    const videoElement = document.getElementById('input-video');
+    const trackStatus = document.getElementById('track-status');
+    const coreStatus = document.getElementById('core-status');
+
+    function onResults(results) {
+      trackStatus.innerText = "ONLINE";
+
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        isTracking = true;
+        const landmarks = results.multiHandLandmarks[0];
+        const idx = landmarks[8];
+        const thumb = landmarks[4];
+
+        // Map to world space around the center hologram
+        const wx = (0.5 - idx.x) * 160;
+        const wy = (0.5 - idx.y) * 110;
+        const wz = 0;
+
+        // Smooth follow
+        handPosition.lerp(new THREE.Vector3(wx, wy, wz), 0.15);
+
+        // Move holographic cursor in screen space (mirrored X)
+        const sx = (1 - idx.x) * window.innerWidth;
+        const sy = idx.y * window.innerHeight;
+        holoCursor.style.display = "block";
+        holoCursor.style.left = sx + "px";
+        holoCursor.style.top = sy + "px";
+
+        // Pinch detection
+        const dx = thumb.x - idx.x;
+        const dy = thumb.y - idx.y;
+        const pinchDist = Math.sqrt(dx * dx + dy * dy);
+
+        const now = Date.now();
+        if (pinchDist < 0.05) {
+          holoCursor.classList.add('pinching');
+          if (now - lastPinchTime > 900) {
+            // Switch shape
+            currentShapeIndex = (currentShapeIndex + 1) % SHAPES.length;
+            setShape(SHAPES[currentShapeIndex]);
+
+            // Shift glow color
+            const newColor = new THREE.Color().setHSL(Math.random(), 0.9, 0.6);
+            uniforms.uGlowColor.value.copy(newColor);
+
+            lastPinchTime = now;
+          }
+        } else {
+          holoCursor.classList.remove('pinching');
+        }
+
+      } else {
+        isTracking = false;
+        trackStatus.innerText = "Searching...";
+        holoCursor.style.display = "none";
+      }
+    }
+
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.6,
+      minTrackingConfidence: 0.6
+    });
+
+    hands.onResults(onResults);
+
+    const MP_Camera = window.Camera; // from camera_utils.js
+
+    const cameraUtils = new MP_Camera(videoElement, {
+      onFrame: async () => {
+        await hands.send({ image: videoElement });
+      },
+      width: 640,
+      height: 480
+    });
+
+    cameraUtils.start().then(() => {
+      coreStatus.innerText = "ONLINE";
+    }).catch((err) => {
+      coreStatus.innerText = "CAMERA BLOCKED";
+      trackStatus.innerText = "Check Permissions";
+      console.error("Camera error:", err);
+    });
+
+    // ---------------- ANIMATION LOOP ----------------
+    const clock = new THREE.Clock();
+    const interactionRadiusSq = 17 * 17;
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+      const t = clock.elapsedTime;
+      uniforms.uTime.value = t;
+
+      // Rotate framing rings
+      centralRing.rotation.z += 0.15 * dt;
+      outerRing.rotation.z -= 0.07 * dt;
+
+      const posArray = geometry.attributes.position.array;
+
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const i3 = i * 3;
+
+        // Morph towards hologram shape
+        posArray[i3] += (targetPositions[i3] - posArray[i3]) * 0.055;
+        posArray[i3 + 1] += (targetPositions[i3 + 1] - posArray[i3 + 1]) * 0.055;
+        posArray[i3 + 2] += (targetPositions[i3 + 2] - posArray[i3 + 2]) * 0.055;
+
+        // Hand interaction
+        if (isTracking) {
+          const dx = posArray[i3] - handPosition.x;
+          const dy = posArray[i3 + 1] - handPosition.y;
+          const distSq = dx * dx + dy * dy;
+
+          if (distSq < interactionRadiusSq) {
+            const dist = Math.sqrt(distSq) + 0.001;
+            const force = (17 - dist) / 17;
+
+            // Particles are gently repulsed, like energy displacement
+            const fx = (dx / dist) * force * 2.3;
+            const fy = (dy / dist) * force * 2.3;
+
+            posArray[i3] += fx;
+            posArray[i3 + 1] += fy;
+          }
+        }
+      }
+
+      particleSystem.geometry.attributes.position.needsUpdate = true;
+
+      // Global slow rotation
+      particleSystem.rotation.y += 0.006;
+      particleSystem.rotation.x += 0.0015;
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+
+    // ---------------- RESIZE ----------------
+    window.addEventListener('resize', () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+  </script>
+</body>
+</html>
