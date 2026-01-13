@@ -53,13 +53,13 @@ An **interactive particle-based shape morphing simulator** built with **Three.js
 ## 📸 Demo Screenshots
 
 ### 🌌 Galaxy / Fireworks
-![Galaxy Particles](assets/galaxy.png)
+![Galaxy Particles](galaxy.png)
 
 ### ✈️ Airplane Morph
-![Airplane Particles](assets/airplane.png)
+![Airplane Particles](airplane.png)
 
 ### 🌸 Flower Shape
-![Flower Particles](assets/flower.png)
+![Flower particles](flower.png)
 ---
 
 ## ⚙️ Installation & Setup
